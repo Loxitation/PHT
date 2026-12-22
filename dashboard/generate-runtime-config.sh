@@ -26,9 +26,12 @@ API_UPSTREAM="${API_UPSTREAM%/}"
 API_BASE_URL="${API_BASE_URL%/}"
 
 # Defense-in-depth: reject values that could break out of the double-quoted JS string literal in
-# config.js (a quote or backslash) or that have no business being in a URL (whitespace). Real
-# URLs never need these characters, so rejecting is safe and fails loudly at container startup
-# instead of silently producing broken or exploitable JavaScript.
+# config.js (a quote or backslash) or that have no business being in a URL (a space). Real URLs
+# never need these characters, so rejecting is safe and fails loudly at container startup
+# instead of silently producing broken or exploitable JavaScript. Implemented via `grep -F`
+# (fixed-string search) rather than shell case-pattern character classes, since the latter has
+# known portability rough edges across minimal POSIX shells (e.g. BusyBox ash, used by this
+# image's nginx:alpine base).
 validate_url_like() {
     name="$1"
     value="$2"
@@ -50,12 +53,18 @@ validate_url_like() {
             ;;
     esac
 
-    case "$value" in
-        *\"*|*\\*|*' '*|*"$(printf '\t')"*)
-            echo "ERROR: $name contains an unsafe character (quote, backslash, or whitespace): $value" >&2
-            exit 1
-            ;;
-    esac
+    if printf '%s' "$value" | grep -qF '"'; then
+        echo "ERROR: $name must not contain a double quote (got: $value)" >&2
+        exit 1
+    fi
+    if printf '%s' "$value" | grep -qF '\'; then
+        echo "ERROR: $name must not contain a backslash (got: $value)" >&2
+        exit 1
+    fi
+    if printf '%s' "$value" | grep -qF ' '; then
+        echo "ERROR: $name must not contain a space (got: $value)" >&2
+        exit 1
+    fi
 }
 
 validate_url_like "API_BASE_URL" "$API_BASE_URL" "yes"
