@@ -20,3 +20,6 @@ app/**/.cxx/
 # Never commit signing material; CI decodes it from a GitHub Actions secret instead (see
 # .github/workflows/release.yml).
 app/keystore/
+
+# Scratch file used while composing multi-line git commit messages in this session.
+.git-commit-msg.txt
