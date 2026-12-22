@@ -59,6 +59,77 @@ jobs:
       - name: Install dependencies
         working-directory: dashboard
         run: npm ci
+      - name: Unit tests
+        working-directory: dashboard
+        run: npm test
       - name: Type-check and build
         working-directory: dashboard
         run: npm run build
+      - name: Runtime-config shell script regression tests
+        working-directory: dashboard
+        run: sh tests/generate-runtime-config.test.sh
+
+  dashboard-docker:
+    runs-on: ubuntu-latest
+    needs: dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dashboard image
+        run: docker build -t pht-dashboard-test:ci dashboard
+
+      - name: Default config (same-origin) - verify config.js, nginx config, and cache headers
+        run: |
+          docker run -d --name pht-dashboard-default -p 18080:80 pht-dashboard-test:ci
+          sleep 2
+
+          echo "--- config.js ---"
+          docker exec pht-dashboard-default cat /usr/share/nginx/html/config.js
+          docker exec pht-dashboard-default sh -c "grep -qF 'apiBaseUrl: \"\",' /usr/share/nginx/html/config.js"
+
+          echo "--- nginx config syntax check ---"
+          docker exec pht-dashboard-default nginx -t
+
+          echo "--- rendered /api/ proxy_pass target ---"
+          docker exec pht-dashboard-default cat /etc/nginx/conf.d/default.conf
+          docker exec pht-dashboard-default sh -c "grep -qF 'proxy_pass http://api:8000/api/;' /etc/nginx/conf.d/default.conf"
+
+          echo "--- cache headers: config.js must be no-store/no-cache ---"
+          curl -sI http://localhost:18080/config.js | tee /tmp/config_headers.txt
+          grep -qi 'cache-control: no-store, no-cache, must-revalidate' /tmp/config_headers.txt
+
+          echo "--- cache headers: index.html must be no-store/no-cache ---"
+          curl -sI http://localhost:18080/ | tee /tmp/index_headers.txt
+          grep -qi 'cache-control: no-store, no-cache, must-revalidate' /tmp/index_headers.txt
+
+          echo "--- cache headers: a hashed asset must be long-lived immutable ---"
+          asset="$(docker exec pht-dashboard-default sh -c 'ls /usr/share/nginx/html/assets | head -n1')"
+          curl -sI "http://localhost:18080/assets/$asset" | tee /tmp/asset_headers.txt
+          grep -qi 'cache-control: public, max-age=31536000, immutable' /tmp/asset_headers.txt
+
+          docker rm -f pht-dashboard-default
+
+      - name: Custom API_BASE_URL and API_UPSTREAM are applied without a rebuild
+        run: |
+          docker run -d --name pht-dashboard-custom \
+            -e API_BASE_URL=https://example.test \
+            -e API_UPSTREAM=http://custom-api:9000 \
+            -p 18081:80 pht-dashboard-test:ci
+          sleep 2
+          docker exec pht-dashboard-custom sh -c "grep -qF 'apiBaseUrl: \"https://example.test\",' /usr/share/nginx/html/config.js"
+          docker exec pht-dashboard-custom sh -c "grep -qF 'proxy_pass http://custom-api:9000/api/;' /etc/nginx/conf.d/default.conf"
+          docker exec pht-dashboard-custom nginx -t
+          docker rm -f pht-dashboard-custom
+
+      - name: Reject an unsafe API_BASE_URL (injection attempt) at container startup
+        run: |
+          set +e
+          docker run --rm -e 'API_BASE_URL=https://example.test"; alert(1); //' pht-dashboard-test:ci > /tmp/unsafe.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/unsafe.log
+          grep -qi "ERROR" /tmp/unsafe.log
+          if [ "$code" -eq 0 ]; then
+            echo "expected a non-zero exit code for an unsafe API_BASE_URL, got 0"
+            exit 1
+          fi

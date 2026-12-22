@@ -40,7 +40,7 @@ fun SettingsScreen(viewModel: SettingsViewModel) {
             value = serverUrl,
             onValueChange = { serverUrl = it; savedJustNow = false },
             label = { Text(stringResource(R.string.settings_server_url)) },
-            placeholder = { Text("https://pht.loxitation.de") },
+            placeholder = { Text("https://pht.example.com") },
             modifier = Modifier.fillMaxWidth(),
         )
 

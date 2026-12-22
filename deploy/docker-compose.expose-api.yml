@@ -1,0 +1,9 @@
+# Optional override: publishes the API directly on a host port, bypassing the dashboard's
+# same-origin /api/ proxy. Useful for clients that aren't a browser (e.g. the Android app, which
+# has no "origin" to proxy through and needs a directly reachable server URL), or for direct API
+# testing/debugging. Use with:
+#   docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.expose-api.yml up -d
+services:
+  api:
+    ports:
+      - "${API_PORT:-8000}:8000"

@@ -26,8 +26,10 @@ Lokale Health-Tracking-Loesung mit Android-App, selfhosted FastAPI-Backend und V
 - JWT-Login (Pinia Auth-Store) mit Access-/Refresh-Token-Rotation inkl. automatischem Token-Refresh bei 401 (Axios-Interceptor)
 - Blutdruck-Verlauf: Chart.js-Liniendiagramm (systolisch/diastolisch/puls) + tabellarische Ansicht, Daten ueber `GET /api/v1/measurements`
 - Route-Guards: ungeschuetzte Seiten (ausser Login) erfordern ein gueltiges Access-Token
-- Eigener Dashboard-Container: Multi-Stage-Dockerfile (Node-Build → nginx), API-Basis-URL wird **zur Laufzeit** via `API_BASE_URL`-Umgebungsvariable gesetzt (kein Rebuild pro Deployment noetig, siehe `docker-entrypoint.sh`)
-- Server-seitig ergaenzt: CORS-Middleware (`CORS_ALLOWED_ORIGINS`) sowie `GET /api/v1/measurements` liefert jetzt systolic/diastolic/pulse direkt mit (vorher nur im `raw_payload` versteckt)
+- **Same-origin API-Zugriff per eingebautem Reverse-Proxy**: das Frontend ruft standardmaessig relative `/api/...`-Pfade auf; der Dashboard-Container hat einen eigenen nginx, der diese Pfade intern an den API-Service weiterleitet (`API_UPSTREAM`, Default `http://api:8000`). Dein Reverse-Proxy (z.B. Nginx Proxy Manager) muss dadurch nur den Dashboard-Port erreichen, nicht zusaetzlich die API - und es gibt keine Cross-Origin-Anfragen (kein CORS-Risiko) im Standardfall
+- `API_BASE_URL` (Default leer = same-origin) und `API_UPSTREAM` (Default `http://api:8000`) werden **beim Containerstart** ausgewertet (nicht beim Vite-Build) und robust validiert (Ablehnung bei Anfuehrungszeichen/Backslash/Whitespace, die kaputtes JS oder eine Injection ermoeglichen wuerden) - siehe `generate-runtime-config.sh`. Eine absolute externe `http(s)`-URL fuer `API_BASE_URL` bleibt optional weiterhin moeglich
+- `config.js` (Laufzeit-Konfig) sowie `index.html` werden nie gecacht (`Cache-Control: no-store, no-cache, must-revalidate`), nur gehashte Dateien unter `/assets/` langfristig immutable
+- Server-seitig ergaenzt: CORS-Middleware (`CORS_ALLOWED_ORIGINS`, im Standardfall ungenutzt dank same-origin) sowie `GET /api/v1/measurements` liefert jetzt systolic/diastolic/pulse direkt mit (vorher nur im `raw_payload` versteckt)
 
 Noch offen fuer spaetere Phasen:
 
@@ -101,19 +103,21 @@ Seit dem ersten Release (siehe [GitHub Releases](https://github.com/Loxitation/P
    | `POSTGRES_USER` | `pht` |
    | `POSTGRES_PASSWORD` | *sicheres Passwort* |
    | `POSTGRES_PORT` | `5432` |
-   | `API_PORT` | `8000` |
    | `DASHBOARD_PORT` | `8080` |
-   | `DASHBOARD_API_BASE_URL` | `https://pht.loxitation.de` (muss vom Browser aus erreichbar sein) |
+   | `DASHBOARD_API_BASE_URL` | leer lassen (same-origin-Default, empfohlen) |
+   | `DASHBOARD_API_UPSTREAM` | `http://api:8000` (Default, i.d.R. unveraendert lassen) |
    | `JWT_SECRET` | *langer Zufallswert* |
    | `JWT_ALGORITHM` | `HS256` |
    | `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` |
    | `REFRESH_TOKEN_EXPIRE_DAYS` | `30` |
    | `LOGIN_RATE_LIMIT` | `5/minute` |
-   | `CORS_ALLOWED_ORIGINS` | `https://pht.loxitation.de,http://pht.leda:8080` |
+   | `CORS_ALLOWED_ORIGINS` | leer lassen (same-origin-Default braucht kein CORS) |
    | `GOTIFY_ENABLED` | `false` |
    | `GOTIFY_URL` | *leer, kommt spaeter* |
    | `GOTIFY_TOKEN` | *leer, kommt spaeter* |
    | `LOG_LEVEL` | `INFO` |
+
+   Wichtig: `API_PORT` wird im Standard-Stack **nicht** benoetigt - die API ist nicht direkt veroeffentlicht, der Dashboard-Container erreicht sie intern ueber das Docker-Netzwerk. Dein Reverse-Proxy (NPM) muss nur `DASHBOARD_PORT` erreichen.
 
 5. Deploy the stack klicken. Portainer zieht die drei Images (timescale/timescaledb, pht-api, pht-dashboard) und startet den Stack. Die Datenbank-Migration laeuft automatisch beim Start des api-Containers (siehe server/docker-entrypoint.sh) - kein manueller Schritt noetig.
 6. Einmalig ersten Admin-User + Beurer-BM48-Device anlegen, ueber die Portainer-GUI (Containers -> pht-api -> Console -> Connect, Shell /bin/sh):
@@ -124,15 +128,11 @@ Seit dem ersten Release (siehe [GitHub Releases](https://github.com/Loxitation/P
    ```json
    {"username":"admin","device_id":"...","api_key":"..."}
    ```
-7. Health-Check:
-   ```powershell
-   curl.exe http://<server-ip>:8000/healthz
-   ```
-8. Dashboard unter `http://<server-ip>:8080` (bzw. ueber Nginx Proxy Manager) aufrufen und mit dem Admin-User einloggen.
+7. Dashboard unter `http://<server-ip>:<DASHBOARD_PORT>` (bzw. ueber Nginx Proxy Manager, sobald dieser nur auf den Dashboard-Container zeigt) aufrufen und mit dem Admin-User einloggen. Der Login selbst ist der beste End-to-End-Test, dass der `/api/`-Proxy funktioniert (`/healthz` liegt bewusst ausserhalb des `/api/`-Pfadpraefixes und ist daher nur bei direktem API-Zugriff erreichbar, siehe unten).
 
 Ein neues Release einspielen: `PHT_VERSION` auf die neue Versionsnummer setzen (oder bei `latest` einfach den Stack in Portainer neu pullen & redeployen) - Migrationen laufen automatisch beim Neustart des api-Containers mit.
 
-Die folgenden Beispiele nutzen `http://<server-ip>:8000`; ersetze das bei Bedarf durch `localhost`, falls du direkt auf dem Server testest.
+**Android-App / direkter API-Zugriff:** Die Android-App kommuniziert nicht ueber den Browser und kann daher den same-origin-Proxy nicht nutzen - sie braucht eine direkt erreichbare Server-URL. Nutze dafuer das Override [deploy/docker-compose.expose-api.yml](/C:/Users/LeonB/Projects/PHT/deploy/docker-compose.expose-api.yml), das den `API_PORT` zusaetzlich veroeffentlicht, oder richte einen eigenen Reverse-Proxy-Host fuer die API ein.
 
 ## Releases erstellen (fuer Maintainer)
 
@@ -179,10 +179,10 @@ Falls du statt vorgefertigter Images lieber lokal aus dem Quellcode baust (z.B. 
 
 2. In der neuen `.env` die Secrets anpassen, vor allem `POSTGRES_PASSWORD` und `JWT_SECRET`.
 
-3. Stack mit dem Build-Override starten:
+3. Stack mit dem Build-Override starten (plus Expose-Override, damit die API fuer lokale Tests/curl direkt erreichbar ist):
 
    ```powershell
-   docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml up -d --build
+   docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml -f deploy/docker-compose.expose-api.yml up -d --build
    ```
 
 4. Migration laeuft automatisch beim Start des api-Containers. Ersten Admin-User und erstes Device anlegen:
@@ -311,15 +311,16 @@ Voraussetzungen: JDK 17, Android SDK (mind. Platform 34 + Build-Tools 34.0.0). A
 ### App mit dem Phase-1-Server verbinden
 
 1. Auf dem Server per Bootstrap-Kommando (siehe oben) einen Admin-User + ein Geraet mit API-Key anlegen, falls noch nicht geschehen.
-2. In der App unter **Einstellungen**: Server-URL (z.B. `https://pht.loxitation.de` oder `http://pht.leda:8000` im LAN), den API-Key und die Geraete-ID aus Schritt 1 eintragen und speichern.
-3. Unter **Geraet**: Scan starten (Bluetooth-Berechtigungen bei Bedarf erteilen), Beurer BM48 einschalten/messen. Die App verbindet sich automatisch, empfaengt die Messung per Indication, speichert sie lokal in der Room-Offline-Queue und stoesst sofort einen Sync-Versuch an.
-4. Unter **Messwerte** erscheint die Messung mit Sync-Status (wartend/synchronisiert/fehlgeschlagen). Bei Netzwerkfehlern retried WorkManager automatisch mit exponentiellem Backoff, zusaetzlich laeuft alle 30 Minuten ein periodischer Sicherheitsnetz-Sync.
+2. Die Android-App braucht - anders als das Dashboard - eine **direkt erreichbare** Server-URL (kein Browser, kein same-origin-Proxy moeglich). Im Standard-Stack ist die API nicht direkt veroeffentlicht; aktiviere dafuer [deploy/docker-compose.expose-api.yml](/C:/Users/LeonB/Projects/PHT/deploy/docker-compose.expose-api.yml) (published auf `API_PORT`, Default `8000`) oder richte einen eigenen Reverse-Proxy-Host fuer die API ein.
+3. In der App unter **Einstellungen**: Server-URL (z.B. `https://pht.example.com` oder `http://pht.lan:8000` im LAN), den API-Key und die Geraete-ID aus Schritt 1 eintragen und speichern.
+4. Unter **Geraet**: Scan starten (Bluetooth-Berechtigungen bei Bedarf erteilen), Beurer BM48 einschalten/messen. Die App verbindet sich automatisch, empfaengt die Messung per Indication, speichert sie lokal in der Room-Offline-Queue und stoesst sofort einen Sync-Versuch an.
+5. Unter **Messwerte** erscheint die Messung mit Sync-Status (wartend/synchronisiert/fehlgeschlagen). Bei Netzwerkfehlern retried WorkManager automatisch mit exponentiellem Backoff, zusaetzlich laeuft alle 30 Minuten ein periodischer Sicherheitsnetz-Sync.
 
 ### GrapheneOS-Hinweise
 
 - Die App fragt zur Laufzeit nur Bluetooth-Berechtigungen an (`BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT` ab Android 12, sonst `BLUETOOTH`/`ACCESS_FINE_LOCATION`); `BLUETOOTH_SCAN` ist mit `neverForLocation` deklariert, da nur nach der eigenen Service-UUID gescannt wird, nie nach Standortdaten.
 - Keine Google-Play-Services-Abhaengigkeit; Internetzugriff kann in GrapheneOS pro App wie gewohnt eingeschraenkt werden (Netzwerkzugriff wird nur fuer den Sync zum eigenen Server benoetigt).
-- `android:usesCleartextTraffic="true"` erlaubt zusaetzlich `http://` im LAN (z.B. `*.leda`); extern sollte ausschliesslich `https://*.loxitation.de` verwendet werden.
+- `android:usesCleartextTraffic="true"` erlaubt zusaetzlich `http://` im lokalen Netz; extern sollte ausschliesslich `https://` verwendet werden.
 
 ## Wichtige Dateien (Android-App)
 
@@ -338,7 +339,7 @@ Voraussetzungen: JDK 17, Android SDK (mind. Platform 34 + Build-Tools 34.0.0). A
    npm install
    ```
 
-2. `.env.local` anlegen (wird nicht committet), damit das Dashboard den lokal laufenden Server findet:
+2. `.env.local` anlegen (wird nicht committet) mit der Adresse deines lokal laufenden Servers:
 
    ```properties
    VITE_API_BASE_URL=http://localhost:8000
@@ -350,28 +351,43 @@ Voraussetzungen: JDK 17, Android SDK (mind. Platform 34 + Build-Tools 34.0.0). A
    npm run dev
    ```
 
-   Das Dashboard laeuft danach unter `http://localhost:5173`. Damit der Server CORS-Requests von dort akzeptiert, in der Server-`.env` `CORS_ALLOWED_ORIGINS=http://localhost:5173` setzen (bzw. zusaetzlich zur Produktions-Domain ergaenzen).
+   Das Dashboard laeuft danach unter `http://localhost:5173`. Der Vite-Dev-Server proxyt `/api/...`-Anfragen selbst an `VITE_API_BASE_URL` weiter (siehe `vite.config.ts`) - genau wie der same-origin-Proxy im Docker-Image. Dadurch ist im lokalen Dev-Betrieb **keine** `CORS_ALLOWED_ORIGINS`-Konfiguration auf dem Server noetig.
 
-4. Production-Build + Typecheck:
+4. Unit-Tests ausfuehren:
+
+   ```powershell
+   npm test
+   ```
+
+5. Production-Build + Typecheck:
 
    ```powershell
    npm run build
    ```
 
+6. Regressionstest der Container-Runtime-Konfiguration (Shell-Logik, ohne Docker):
+
+   ```powershell
+   sh tests/generate-runtime-config.test.sh
+   ```
+
 ## Dashboard per Docker betreiben (ohne Portainer)
 
-Fuer den Portainer-Weg siehe den Abschnitt "Deployment via Portainer" oben. Der `dashboard`-Service in [deploy/docker-compose.yml](/C:/Users/LeonB/Projects/PHT/deploy/docker-compose.yml) nutzt das vorgefertigte `ghcr.io/loxitation/pht-dashboard`-Image und liest die API-Basis-URL **zur Laufzeit** aus der `API_BASE_URL`-Umgebungsvariable (siehe `docker-entrypoint.sh` im Dashboard-Image) - kein Rebuild pro Deployment noetig.
+Fuer den Portainer-Weg siehe den Abschnitt "Deployment via Portainer" oben. Der `dashboard`-Service in [deploy/docker-compose.yml](/C:/Users/LeonB/Projects/PHT/deploy/docker-compose.yml) nutzt das vorgefertigte `ghcr.io/loxitation/pht-dashboard`-Image mit eingebautem same-origin `/api/`-Reverse-Proxy (siehe `nginx.conf.template` + `generate-runtime-config.sh` im Image). `API_BASE_URL` und `API_UPSTREAM` werden **zur Laufzeit** ausgewertet (kein Rebuild pro Deployment noetig).
 
 ```powershell
 docker compose --env-file .env -f deploy/docker-compose.yml up -d
 ```
 
-`DASHBOARD_API_BASE_URL` in der `.env` muss eine URL sein, die der **Browser des Nutzers** erreichen kann (z.B. `https://pht.loxitation.de` oder `http://pht.leda:8000`) - nicht der interne Docker-Service-Name `api`.
+Im Standardfall (`DASHBOARD_API_BASE_URL` leer) reicht es, wenn dein Reverse-Proxy nur `DASHBOARD_PORT` erreicht - die API selbst muss nicht direkt erreichbar sein. Nur falls du bewusst eine externe/getrennte API-Origin nutzen willst, muss `DASHBOARD_API_BASE_URL` eine vom **Browser des Nutzers** erreichbare absolute URL sein (dann zusaetzlich `CORS_ALLOWED_ORIGINS` auf dem `api`-Service setzen).
 
 ## Wichtige Dateien (Dashboard)
 
 - [dashboard/src/stores/auth.ts](/C:/Users/LeonB/Projects/PHT/dashboard/src/stores/auth.ts)
 - [dashboard/src/api/client.ts](/C:/Users/LeonB/Projects/PHT/dashboard/src/api/client.ts)
+- [dashboard/src/api/config.ts](/C:/Users/LeonB/Projects/PHT/dashboard/src/api/config.ts)
 - [dashboard/src/views/MeasurementsView.vue](/C:/Users/LeonB/Projects/PHT/dashboard/src/views/MeasurementsView.vue)
 - [dashboard/src/router/index.ts](/C:/Users/LeonB/Projects/PHT/dashboard/src/router/index.ts)
 - [dashboard/Dockerfile](/C:/Users/LeonB/Projects/PHT/dashboard/Dockerfile)
+- [dashboard/nginx.conf.template](/C:/Users/LeonB/Projects/PHT/dashboard/nginx.conf.template)
+- [dashboard/generate-runtime-config.sh](/C:/Users/LeonB/Projects/PHT/dashboard/generate-runtime-config.sh)

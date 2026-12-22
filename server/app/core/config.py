@@ -23,8 +23,10 @@ class Settings(BaseSettings):
     # Rate limiting on login endpoint
     login_rate_limit: str = "5/minute"
 
-    # CORS: comma-separated list of allowed browser origins for the dashboard SPA, e.g.
-    # "https://pht.loxitation.de,http://pht.leda:8080". Empty means no cross-origin access.
+    # CORS: comma-separated list of allowed browser origins. Only relevant if the dashboard's
+    # API_BASE_URL is set to an absolute, different-origin URL instead of the same-origin
+    # default (see dashboard/nginx.conf.template); e.g. "https://pht.example.com,http://pht.lan:8080".
+    # Empty means no cross-origin access.
     cors_allowed_origins: str = ""
 
     # Gotify notifications (optional, configured later)

@@ -9,11 +9,15 @@ RUN npm run build
 # Serve stage
 FROM nginx:1.27-alpine AS serve
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY generate-runtime-config.sh /generate-runtime-config.sh
 COPY docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+RUN chmod +x /generate-runtime-config.sh /docker-entrypoint.sh
 EXPOSE 80
-# API_BASE_URL is read at container startup (not build time), so this image is reusable across
-# deployments; see docker-entrypoint.sh.
-ENV API_BASE_URL=http://localhost:8000
+# Both read at container startup, not build time - see generate-runtime-config.sh. Neither
+# default references any real deployment address/domain/IP:
+#   API_BASE_URL empty = same-origin (the browser calls relative /api/... paths, proxied below).
+#   API_UPSTREAM is the internal Docker-network address this container's nginx proxies /api/ to.
+ENV API_BASE_URL=""
+ENV API_UPSTREAM="http://api:8000"
 ENTRYPOINT ["/docker-entrypoint.sh"]
